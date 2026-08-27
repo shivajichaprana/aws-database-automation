@@ -41,7 +41,9 @@ backup and monitoring configuration that makes an incident diagnosable.
 | `versions.tf` | Terraform and provider version constraints |
 | `providers.tf` | Provider configuration and default tags |
 | `variables.tf` | Input variables, validated at plan time |
-| `modules/` | Reusable building blocks composed by the root configuration |
+| `main.tf` | Root configuration composing the modules |
+| `outputs.tf` | Endpoints, identifiers and the managed secret ARN |
+| `modules/aurora/` | Aurora cluster, parameter groups, encryption key and security group |
 
 ## Getting started
 
@@ -54,6 +56,15 @@ module "database" {
   subnet_ids  = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
 
   allowed_security_group_ids = ["sg-0123456789abcdef0"]
+
+  engine                 = "aurora-postgresql"
+  engine_version         = "16"
+  parameter_group_family = "aurora-postgresql16"
+
+  instances = {
+    writer  = { instance_class = "db.r6g.large", promotion_tier = 0 }
+    reader1 = { instance_class = "db.r6g.large", promotion_tier = 1 }
+  }
 }
 ```
 
@@ -62,6 +73,20 @@ terraform init
 terraform plan
 terraform apply
 ```
+
+## Connecting
+
+No password is produced for you to copy. Grant `rds-db:connect` against the
+`cluster_resource_id` output and connect with IAM credentials, or read the
+RDS-managed secret named by `master_user_secret_arn` at runtime. Connections are
+required to use TLS, which the cluster parameter group enforces rather than
+leaving to each client.
+
+## Modules
+
+| Module | Purpose |
+|---|---|
+| [`modules/aurora`](modules/aurora/README.md) | Encrypted, private Aurora cluster with reviewed parameter groups |
 
 ## Prerequisites
 

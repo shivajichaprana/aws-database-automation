@@ -98,3 +98,124 @@ variable "allowed_cidr_blocks" {
     error_message = "allowed_cidr_blocks must not contain 0.0.0.0/0. Reference the client's security group instead, or name the specific range."
   }
 }
+
+# ---------------------------------------------------------------------------
+# Cluster shape
+# ---------------------------------------------------------------------------
+
+variable "cluster_name" {
+  description = "Cluster name. Null derives it from name_prefix."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.cluster_name == null ? true : can(regex("^[a-z][a-z0-9-]{1,38}[a-z0-9]$", var.cluster_name))
+    error_message = "cluster_name must be 3-40 lowercase alphanumeric or hyphen characters, starting with a letter and not ending in a hyphen."
+  }
+}
+
+variable "engine" {
+  description = "Aurora engine: aurora-postgresql or aurora-mysql."
+  type        = string
+  default     = "aurora-postgresql"
+
+  validation {
+    condition     = contains(["aurora-postgresql", "aurora-mysql"], var.engine)
+    error_message = "engine must be aurora-postgresql or aurora-mysql."
+  }
+}
+
+variable "engine_version" {
+  description = "Engine version. A major-only value lets AWS pick the minor release."
+  type        = string
+  default     = "16"
+}
+
+variable "parameter_group_family" {
+  description = "Parameter group family matching the engine version, such as aurora-postgresql16."
+  type        = string
+  default     = "aurora-postgresql16"
+}
+
+variable "database_name" {
+  description = "Initial database created with the cluster, or null for none."
+  type        = string
+  default     = "appdata"
+}
+
+variable "instances" {
+  description = "Cluster members, keyed by a stable short name."
+  type = map(object({
+    instance_class     = string
+    promotion_tier     = optional(number, 1)
+    availability_zone  = optional(string)
+    ca_cert_identifier = optional(string)
+  }))
+  default = {
+    writer  = { instance_class = "db.r6g.large", promotion_tier = 0 }
+    reader1 = { instance_class = "db.r6g.large", promotion_tier = 1 }
+  }
+}
+
+variable "serverless_v2" {
+  description = "Serverless v2 capacity range, used when members run on the db.serverless class."
+  type = object({
+    min_capacity = number
+    max_capacity = number
+  })
+  default = null
+}
+
+variable "kms_key_arn" {
+  description = "Existing key to encrypt the cluster with. Null creates one."
+  type        = string
+  default     = null
+}
+
+variable "backup_retention_days" {
+  description = "Automated backup retention, between 1 and 35."
+  type        = number
+  default     = 14
+}
+
+variable "deletion_protection" {
+  description = "Refuse deletion of the cluster through the API."
+  type        = bool
+  default     = true
+}
+
+variable "performance_insights_enabled" {
+  description = "Collect Performance Insights on every member."
+  type        = bool
+  default     = true
+}
+
+variable "monitoring_interval" {
+  description = "Enhanced Monitoring sampling interval in seconds; zero disables it."
+  type        = number
+  default     = 60
+}
+
+variable "enabled_cloudwatch_logs_exports" {
+  description = "Engine logs published to CloudWatch Logs. Null selects the set that applies to the engine."
+  type        = list(string)
+  default     = null
+}
+
+variable "cluster_parameters" {
+  description = "Cluster parameter overrides, merged over the module's secure defaults."
+  type = map(object({
+    value        = string
+    apply_method = optional(string, "pending-reboot")
+  }))
+  default = {}
+}
+
+variable "instance_parameters" {
+  description = "Instance parameter overrides for every member."
+  type = map(object({
+    value        = string
+    apply_method = optional(string, "pending-reboot")
+  }))
+  default = {}
+}
