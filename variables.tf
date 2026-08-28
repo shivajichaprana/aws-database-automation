@@ -219,3 +219,62 @@ variable "instance_parameters" {
   }))
   default = {}
 }
+
+# ---------------------------------------------------------------------------
+# Connection management
+# ---------------------------------------------------------------------------
+
+variable "enable_proxy" {
+  description = <<-EOT
+    Place an RDS Proxy in front of the cluster.
+
+    Off by default, and deliberately so: a proxy needs at least one application
+    user to hold a credential for, and this configuration will not invent one.
+    Declare `database_users` and turn this on together.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "database_users" {
+  description = "Application users the proxy authenticates as, keyed by a stable short name. See modules/proxy for the shape and the rules."
+  type = map(object({
+    username                     = string
+    secret_arn                   = optional(string)
+    description                  = optional(string)
+    database_name                = optional(string)
+    iam_auth                     = optional(bool, true)
+    seeded_out_of_band           = optional(bool, false)
+    rotation_lambda_arn          = optional(string)
+    rotation_days                = optional(number)
+    rotation_schedule_expression = optional(string)
+    rotation_duration            = optional(string)
+  }))
+  default = {}
+}
+
+variable "proxy_require_tls" {
+  description = "Refuse plaintext client connections to the proxy."
+  type        = bool
+  default     = true
+}
+
+variable "proxy_connection_pool" {
+  description = "How the proxy shares database connections between clients."
+  type = object({
+    max_connections_percent      = optional(number, 100)
+    max_idle_connections_percent = optional(number, 50)
+    connection_borrow_timeout    = optional(number, 120)
+    session_pinning_filters      = optional(list(string), [])
+    init_query                   = optional(string)
+  })
+  default = {}
+}
+
+variable "proxy_additional_endpoints" {
+  description = "Extra proxy endpoints, keyed by endpoint name. A READ_ONLY endpoint keeps reporting traffic off the writer."
+  type = map(object({
+    target_role = optional(string, "READ_ONLY")
+  }))
+  default = {}
+}

@@ -44,6 +44,7 @@ backup and monitoring configuration that makes an incident diagnosable.
 | `main.tf` | Root configuration composing the modules |
 | `outputs.tf` | Endpoints, identifiers and the managed secret ARN |
 | `modules/aurora/` | Aurora cluster, parameter groups, encryption key and security group |
+| `modules/proxy/` | RDS Proxy, connection pool, rotating credentials and the connect policy |
 
 ## Getting started
 
@@ -82,11 +83,44 @@ RDS-managed secret named by `master_user_secret_arn` at runtime. Connections are
 required to use TLS, which the cluster parameter group enforces rather than
 leaving to each client.
 
+## Pooled connections
+
+A cluster has a connection limit, and an application that opens a connection per
+request reaches it long before it reaches any limit that matters. RDS Proxy sits
+in front and shares a pool between clients, which also means a failover is a
+reconnect the proxy absorbs rather than an error every caller has to handle.
+
+Set `enable_proxy` and declare the users the proxy holds credentials for:
+
+```hcl
+enable_proxy = true
+
+database_users = {
+  app = {
+    username            = "app_user"
+    rotation_lambda_arn = "arn:aws:lambda:us-east-1:123456789012:function:rotate-aurora-credentials"
+    rotation_days       = 30
+  }
+}
+
+proxy_additional_endpoints = {
+  reporting = { target_role = "READ_ONLY" }
+}
+```
+
+Three things change once a proxy is in the path, and the module handles the first
+two: the cluster now has to admit the **proxy** rather than the client, an
+`rds-db:connect` policy names the **proxy's** resource id rather than the
+cluster's, and TLS has to be required at both ends because client-to-proxy and
+proxy-to-cluster are separate connections. See
+[`modules/proxy`](modules/proxy/README.md) for the detail.
+
 ## Modules
 
 | Module | Purpose |
 |---|---|
 | [`modules/aurora`](modules/aurora/README.md) | Encrypted, private Aurora cluster with reviewed parameter groups |
+| [`modules/proxy`](modules/proxy/README.md) | Pooled connections, rotating credentials and IAM authentication |
 
 ## Prerequisites
 

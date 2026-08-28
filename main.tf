@@ -32,3 +32,34 @@ module "aurora" {
 
   tags = var.default_tags
 }
+
+# The proxy is wired to the cluster's own outputs rather than to values repeated
+# here, so the credential it presents, the key that guards it, and the security
+# group it has to be admitted through all follow the cluster automatically.
+module "proxy" {
+  count  = var.enable_proxy ? 1 : 0
+  source = "./modules/proxy"
+
+  name   = "${local.cluster_name}-proxy"
+  engine = var.engine
+
+  cluster_identifier = module.aurora.cluster_identifier
+  cluster_endpoint   = module.aurora.writer_endpoint
+  database_name      = var.database_name
+
+  vpc_id                     = var.vpc_id
+  subnet_ids                 = var.subnet_ids
+  allowed_security_group_ids = var.allowed_security_group_ids
+  allowed_cidr_blocks        = var.allowed_cidr_blocks
+  database_security_group_id = module.aurora.security_group_id
+
+  database_users       = var.database_users
+  require_tls          = var.proxy_require_tls
+  connection_pool      = var.proxy_connection_pool
+  additional_endpoints = var.proxy_additional_endpoints
+
+  master_user_secret_arn = module.aurora.master_user_secret_arn
+  secret_kms_key_arn     = module.aurora.kms_key_arn
+
+  tags = var.default_tags
+}
