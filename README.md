@@ -12,7 +12,7 @@ backup and monitoring configuration that makes an incident diagnosable.
 | Cluster provisioning | Aurora PostgreSQL or MySQL clusters, customer-managed encryption at rest, TLS enforced in the parameter group, private subnets only |
 | Credential handling | The master password is generated and owned by RDS in Secrets Manager. This configuration never accepts, prints, or stores one |
 | Connection management | RDS Proxy in front of the cluster, with secret rotation and IAM authentication |
-| Resilience | Failover exercised on a schedule and measured, rather than assumed to work |
+| Resilience | Failover exercised on a schedule, measured, and alarmed on — rather than assumed to work |
 | Observability | Performance Insights, log exports, alarms and dashboards covering the signals that precede an outage |
 
 ## Design principles
@@ -45,6 +45,8 @@ backup and monitoring configuration that makes an incident diagnosable.
 | `outputs.tf` | Endpoints, identifiers and the managed secret ARN |
 | `modules/aurora/` | Aurora cluster, parameter groups, encryption key and security group |
 | `modules/proxy/` | RDS Proxy, connection pool, rotating credentials and the connect policy |
+| `modules/failover-testing/` | Scheduled failover drill, its orchestration and its alarms |
+| `lambda/failover-tester/` | Function performing the individual drill steps |
 
 ## Getting started
 
@@ -115,12 +117,55 @@ cluster's, and TLS has to be required at both ends because client-to-proxy and
 proxy-to-cluster are separate connections. See
 [`modules/proxy`](modules/proxy/README.md) for the detail.
 
+## Exercising failover
+
+Aurora fails over in seconds, in the same way that a backup restores in minutes:
+both are true until the day they are needed. The drill turns the claim into a
+weekly measurement.
+
+It is created by default and armed by choice. Unarmed — the shipped default — it
+snapshots the cluster, evaluates whether drilling would be safe, resolves which
+member Aurora would promote and publishes a report, withholding only the
+promotion itself. Applying this configuration therefore does not start failing
+over a live database.
+
+```hcl
+# Rehearse first. Watch a report arrive, then arm it.
+failover_drill_armed               = true
+failover_drill_schedule_expression = "cron(0 3 ? * TUE *)"
+failover_seconds_threshold         = 90
+
+failover_drill_alert_emails = ["database-oncall@example.invalid"]
+```
+
+The permission follows the flag: an unarmed drill's role does not carry
+`rds:FailoverDBCluster` at all, so whether a deployment can promote a reader is
+answerable from IAM rather than from an environment variable.
+
+Three things are worth knowing before arming it:
+
+- **The drill can decline.** A cluster with one member, a cluster that is not
+  `available`, or a cluster already missing a member is reported as `DECLINED`
+  rather than drilled. Promoting in those states would cause an incident rather
+  than rehearse one.
+- **The number it reports is control-plane recovery** — promotion requested until
+  the cluster is available behind a different, healthy writer. A client also
+  waits for the writer endpoint to re-resolve and for its own pool to recover.
+  RDS Proxy is what shortens that half.
+- **It does not fail back.** After a drill the former writer is a reader, which
+  is an equally valid state. A second promotion to restore symmetry would double
+  the disruption, and promotion tiers decide the next real event regardless.
+
+See [`modules/failover-testing`](modules/failover-testing/README.md) for the
+outcome model, the alarm set, and the one alarm that is deliberately absent.
+
 ## Modules
 
 | Module | Purpose |
 |---|---|
 | [`modules/aurora`](modules/aurora/README.md) | Encrypted, private Aurora cluster with reviewed parameter groups |
 | [`modules/proxy`](modules/proxy/README.md) | Pooled connections, rotating credentials and IAM authentication |
+| [`modules/failover-testing`](modules/failover-testing/README.md) | Scheduled failover drills, measured and alarmed on |
 
 ## Prerequisites
 

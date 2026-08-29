@@ -278,3 +278,63 @@ variable "proxy_additional_endpoints" {
   }))
   default = {}
 }
+
+# ---------------------------------------------------------------------------
+# Failover drills
+# ---------------------------------------------------------------------------
+
+variable "enable_failover_drills" {
+  description = <<-EOT
+    Create the scheduled failover drill.
+
+    On by default, which is safe because the drill ships unarmed: it snapshots
+    the cluster, evaluates its safety checks, resolves a promotion target and
+    publishes a report, and withholds only the promotion itself. Arming it is a
+    separate decision — see failover_drill_armed.
+  EOT
+  type        = bool
+  default     = true
+}
+
+variable "failover_drill_armed" {
+  description = <<-EOT
+    Let the drill actually promote a reader.
+
+    Off by default. A configuration that begins failing over a live database the
+    moment it is applied is not one anybody should have to read carefully to be
+    safe from, so the promotion is opt-in and the permission to perform it is
+    granted only when this is set.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "failover_drill_schedule_expression" {
+  description = "When the drill runs, in UTC. See modules/failover-testing for why the default is a Tuesday."
+  type        = string
+  default     = "cron(0 3 ? * TUE *)"
+}
+
+variable "failover_drill_target_instance" {
+  description = "Member the drill promotes. Null lets Aurora choose by promotion tier, which is what a real event does."
+  type        = string
+  default     = null
+}
+
+variable "failover_seconds_threshold" {
+  description = "Control-plane recovery, in seconds, above which a successful drill is still worth a page."
+  type        = number
+  default     = 120
+}
+
+variable "failover_drill_metric_namespace" {
+  description = "CloudWatch namespace the drill metrics are published to."
+  type        = string
+  default     = "Database/FailoverDrill"
+}
+
+variable "failover_drill_alert_emails" {
+  description = "Addresses subscribed to the drill's topic. Each has to confirm the subscription before it receives anything."
+  type        = list(string)
+  default     = []
+}

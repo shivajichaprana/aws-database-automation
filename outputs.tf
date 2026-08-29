@@ -97,3 +97,38 @@ output "proxy_users_without_rotation" {
   description = "Proxied users whose credential nothing rotates."
   value       = one(module.proxy[*].users_without_rotation)
 }
+
+output "failover_drill_state_machine_arn" {
+  description = "Drill state machine. Start an execution against it to run a drill outside the schedule."
+  value       = one(module.failover_testing[*].state_machine_arn)
+}
+
+output "failover_drill_armed" {
+  description = "Whether the drill will actually promote a reader, or run every step except the promotion."
+  value       = one(module.failover_testing[*].armed)
+}
+
+output "failover_drill_function_name" {
+  description = "Function performing the individual drill steps."
+  value       = one(module.failover_testing[*].function_name)
+}
+
+output "failover_drill_alert_topic_arn" {
+  description = "Topic carrying drill reports and alarm notifications."
+  value       = one(module.failover_testing[*].alert_topic_arn)
+}
+
+output "failover_drill_metric_namespace" {
+  description = "Namespace the drill publishes its measurements to."
+  value       = one(module.failover_testing[*].metric_namespace)
+}
+
+output "failover_drill_alarm_names" {
+  description = "Drill alarm names, keyed by the concern each one covers."
+  value       = one(module.failover_testing[*].alarm_names)
+}
+
+output "failover_drill_poll_budget_seconds" {
+  description = "How long the drill waits before calling a failover broken rather than slow."
+  value       = one(module.failover_testing[*].poll_budget_seconds)
+}

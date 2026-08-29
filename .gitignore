@@ -13,6 +13,10 @@ override.tf.json
 *_override.tf
 *_override.tf.json
 
+# Build artefacts produced at plan time
+.terraform-build/
+*.zip
+
 # Python
 __pycache__/
 *.py[cod]

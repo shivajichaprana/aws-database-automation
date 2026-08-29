@@ -63,3 +63,24 @@ module "proxy" {
 
   tags = var.default_tags
 }
+
+# A failover that has never been exercised is a claim rather than a capability.
+# The drill is created by default and armed by choice: unarmed it runs every step
+# except the promotion, so the mechanism is proven and the database is untouched.
+module "failover_testing" {
+  count  = var.enable_failover_drills ? 1 : 0
+  source = "./modules/failover-testing"
+
+  name               = local.cluster_name
+  cluster_identifier = module.aurora.cluster_identifier
+  cluster_arn        = module.aurora.cluster_arn
+
+  allow_failover             = var.failover_drill_armed
+  target_instance_identifier = var.failover_drill_target_instance
+  schedule_expression        = var.failover_drill_schedule_expression
+  failover_seconds_threshold = var.failover_seconds_threshold
+  metric_namespace           = var.failover_drill_metric_namespace
+  alert_email_addresses      = var.failover_drill_alert_emails
+
+  tags = var.default_tags
+}

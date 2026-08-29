@@ -1,0 +1,381 @@
+{
+  "Comment": "Aurora failover drill: judge whether it is safe, promote a reader, measure the recovery, report the result.",
+  "StartAt": "RecordPreState",
+  "TimeoutSeconds": ${state_machine_timeout_seconds},
+  "States": {
+    "RecordPreState": {
+      "Type": "Task",
+      "Comment": "Snapshot the cluster before anything is touched. Everything later is measured against this.",
+      "Resource": "arn:${partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${function_arn}",
+        "Payload": {
+          "action": "describe",
+          "cluster_identifier": "${cluster_identifier}"
+        }
+      },
+      "ResultSelector": {
+        "cluster_status.$": "$.Payload.cluster_status",
+        "writer.$": "$.Payload.writer",
+        "members.$": "$.Payload.members",
+        "member_count.$": "$.Payload.member_count",
+        "safe_to_drill.$": "$.Payload.safe_to_drill",
+        "decline_reason.$": "$.Payload.decline_reason"
+      },
+      "ResultPath": "$.pre",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "RecordFailure"
+        }
+      ],
+      "Next": "IsTheClusterSafeToDrill"
+    },
+
+    "IsTheClusterSafeToDrill": {
+      "Type": "Choice",
+      "Comment": "A scheduled drill has to be able to decline. Declining is a fact about the cluster, not a broken drill.",
+      "Choices": [
+        {
+          "Variable": "$.pre.safe_to_drill",
+          "BooleanEquals": true,
+          "Next": "TriggerFailover"
+        }
+      ],
+      "Default": "RecordDecline"
+    },
+
+    "TriggerFailover": {
+      "Type": "Task",
+      "Comment": "The only mutating step. Deliberately not retried: a promotion is not idempotent, and a retried transport error would promote twice.",
+      "Resource": "arn:${partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${function_arn}",
+        "Payload": {
+          "action": "failover",
+          "cluster_identifier": "${cluster_identifier}",
+          "pre.$": "$.pre"
+        }
+      },
+      "ResultSelector": {
+        "performed.$": "$.Payload.performed",
+        "reason.$": "$.Payload.reason",
+        "target.$": "$.Payload.target",
+        "triggered_at.$": "$.Payload.triggered_at"
+      },
+      "ResultPath": "$.trigger",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "RecordFailure"
+        }
+      ],
+      "Next": "WasThePromotionRequested"
+    },
+
+    "WasThePromotionRequested": {
+      "Type": "Choice",
+      "Comment": "An unarmed drill has rehearsed every step except the promotion, which is the shipped default.",
+      "Choices": [
+        {
+          "Variable": "$.trigger.performed",
+          "BooleanEquals": true,
+          "Next": "InitialisePolling"
+        }
+      ],
+      "Default": "RecordRehearsal"
+    },
+
+    "InitialisePolling": {
+      "Type": "Pass",
+      "Comment": "Seeds the poll counter so the loop reads the same shape on its first pass as on every later one.",
+      "Result": {
+        "attempt": 0,
+        "attempts_remaining": ${max_poll_attempts},
+        "complete": false
+      },
+      "ResultPath": "$.poll",
+      "Next": "WaitForFailover"
+    },
+
+    "WaitForFailover": {
+      "Type": "Wait",
+      "Seconds": ${poll_interval_seconds},
+      "Next": "PollFailover"
+    },
+
+    "PollFailover": {
+      "Type": "Task",
+      "Comment": "Complete means the cluster is available AND a different member is writing AND that member is itself available.",
+      "Resource": "arn:${partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${function_arn}",
+        "Payload": {
+          "action": "poll",
+          "cluster_identifier": "${cluster_identifier}",
+          "previous_writer.$": "$.pre.writer",
+          "attempt.$": "$.poll.attempt",
+          "triggered_at.$": "$.trigger.triggered_at"
+        }
+      },
+      "ResultSelector": {
+        "attempt.$": "$.Payload.attempt",
+        "attempts_remaining.$": "$.Payload.attempts_remaining",
+        "complete.$": "$.Payload.complete",
+        "cluster_status.$": "$.Payload.cluster_status",
+        "writer.$": "$.Payload.writer",
+        "elapsed_seconds.$": "$.Payload.elapsed_seconds"
+      },
+      "ResultPath": "$.poll",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "RecordFailure"
+        }
+      ],
+      "Next": "HasTheFailoverCompleted"
+    },
+
+    "HasTheFailoverCompleted": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.poll.complete",
+          "BooleanEquals": true,
+          "Next": "VerifyRecovery"
+        },
+        {
+          "Variable": "$.poll.attempts_remaining",
+          "NumericLessThanEquals": 0,
+          "Next": "RecordTimeout"
+        }
+      ],
+      "Default": "WaitForFailover"
+    },
+
+    "VerifyRecovery": {
+      "Type": "Task",
+      "Comment": "Available is not the same as whole. This checks the former writer rejoined and no member was lost.",
+      "Resource": "arn:${partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${function_arn}",
+        "Payload": {
+          "action": "verify",
+          "cluster_identifier": "${cluster_identifier}",
+          "pre.$": "$.pre",
+          "triggered_at.$": "$.trigger.triggered_at"
+        }
+      },
+      "ResultSelector": {
+        "verified.$": "$.Payload.verified",
+        "issues.$": "$.Payload.issues",
+        "writer_before.$": "$.Payload.writer_before",
+        "writer_after.$": "$.Payload.writer_after",
+        "failover_seconds.$": "$.Payload.failover_seconds"
+      },
+      "ResultPath": "$.verify",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "RecordFailure"
+        }
+      ],
+      "Next": "WasTheRecoveryClean"
+    },
+
+    "WasTheRecoveryClean": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.verify.verified",
+          "BooleanEquals": true,
+          "Next": "RecordSuccess"
+        }
+      ],
+      "Default": "RecordVerificationFailure"
+    },
+
+    "RecordSuccess": {
+      "Type": "Pass",
+      "Parameters": {
+        "outcome": "SUCCEEDED",
+        "detail": "The cluster promoted a reader and came back whole.",
+        "writer_before.$": "$.verify.writer_before",
+        "writer_after.$": "$.verify.writer_after",
+        "failover_seconds.$": "$.verify.failover_seconds",
+        "issues.$": "$.verify.issues"
+      },
+      "ResultPath": "$.result",
+      "Next": "PublishResult"
+    },
+
+    "RecordVerificationFailure": {
+      "Type": "Pass",
+      "Parameters": {
+        "outcome": "FAILED",
+        "detail": "The promotion completed but the cluster did not come back whole.",
+        "writer_before.$": "$.verify.writer_before",
+        "writer_after.$": "$.verify.writer_after",
+        "failover_seconds.$": "$.verify.failover_seconds",
+        "issues.$": "$.verify.issues"
+      },
+      "ResultPath": "$.result",
+      "Next": "PublishResult"
+    },
+
+    "RecordTimeout": {
+      "Type": "Pass",
+      "Comment": "The poll budget ran out. A failover slower than the budget is reported as timed out rather than slow, which is why the slow-drill threshold has to sit inside the budget.",
+      "Parameters": {
+        "outcome": "TIMED_OUT",
+        "detail": "The writer had not changed before the poll budget ran out.",
+        "writer_before.$": "$.pre.writer",
+        "writer_after.$": "$.poll.writer",
+        "failover_seconds.$": "$.poll.elapsed_seconds"
+      },
+      "ResultPath": "$.result",
+      "Next": "PublishResult"
+    },
+
+    "RecordDecline": {
+      "Type": "Pass",
+      "Parameters": {
+        "outcome": "DECLINED",
+        "detail.$": "$.pre.decline_reason",
+        "cluster_status.$": "$.pre.cluster_status",
+        "writer_before.$": "$.pre.writer"
+      },
+      "ResultPath": "$.result",
+      "Next": "PublishResult"
+    },
+
+    "RecordRehearsal": {
+      "Type": "Pass",
+      "Parameters": {
+        "outcome": "REHEARSED",
+        "detail.$": "$.trigger.reason",
+        "target.$": "$.trigger.target",
+        "writer_before.$": "$.pre.writer"
+      },
+      "ResultPath": "$.result",
+      "Next": "PublishResult"
+    },
+
+    "RecordFailure": {
+      "Type": "Pass",
+      "Comment": "Reached from every Catch, including one raised before the cluster was ever read, so it may only reference the error itself.",
+      "Parameters": {
+        "outcome": "FAILED",
+        "detail": "A drill step failed. The error is included in the report.",
+        "error.$": "$.error"
+      },
+      "ResultPath": "$.result",
+      "Next": "PublishResult"
+    },
+
+    "PublishResult": {
+      "Type": "Task",
+      "Comment": "Every path arrives here, so a declined, rehearsed, failed or timed-out drill is reported exactly as loudly as a successful one.",
+      "Resource": "arn:${partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${function_arn}",
+        "Payload": {
+          "action": "report",
+          "cluster_identifier": "${cluster_identifier}",
+          "result.$": "$.result"
+        }
+      },
+      "ResultSelector": {
+        "outcome.$": "$.Payload.outcome",
+        "succeeded.$": "$.Payload.succeeded"
+      },
+      "ResultPath": "$.report",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "DrillFailed"
+        }
+      ],
+      "Next": "DidTheDrillPass"
+    },
+
+    "DidTheDrillPass": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.report.succeeded",
+          "BooleanEquals": true,
+          "Next": "DrillComplete"
+        }
+      ],
+      "Default": "DrillFailed"
+    },
+
+    "DrillComplete": {
+      "Type": "Succeed"
+    },
+
+    "DrillFailed": {
+      "Type": "Fail",
+      "Error": "FailoverDrillFailed",
+      "Cause": "The drill did not complete successfully. The published report says which step and why."
+    }
+  }
+}

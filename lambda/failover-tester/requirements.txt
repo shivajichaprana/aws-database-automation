@@ -1,0 +1,6 @@
+# No third-party dependencies.
+#
+# The function uses only the standard library plus boto3, which the Lambda
+# Python runtime already provides. Keeping it dependency-free means there is no
+# build step, no wheel to keep current, and no supply-chain surface on a
+# function that holds the permission to fail over a production database.
