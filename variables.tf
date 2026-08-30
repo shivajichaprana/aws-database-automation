@@ -338,3 +338,159 @@ variable "failover_drill_alert_emails" {
   type        = list(string)
   default     = []
 }
+
+# ---------------------------------------------------------------------------
+# Alerting
+# ---------------------------------------------------------------------------
+
+variable "alert_topic_arn" {
+  description = <<-EOT
+    One destination for everything this deployment has to say.
+
+    Null lets the monitoring module create a topic, encrypted with a key whose
+    policy admits the services that publish to it, and points the backup
+    notifications and the drill at the same topic. Supplying an existing topic
+    routes all three there instead — in which case its topic policy and, if it is
+    encrypted, its key policy have to admit cloudwatch.amazonaws.com and
+    backup.amazonaws.com, because neither omission produces an error.
+  EOT
+  type        = string
+  default     = null
+}
+
+variable "alert_email_addresses" {
+  description = "Addresses subscribed to the created topic. Each has to confirm its subscription before it receives anything."
+  type        = list(string)
+  default     = []
+}
+
+# ---------------------------------------------------------------------------
+# Monitoring
+# ---------------------------------------------------------------------------
+
+variable "enable_monitoring" {
+  description = "Create the alarm set, the dashboard and the alert topic."
+  type        = bool
+  default     = true
+}
+
+variable "alarm_thresholds" {
+  description = <<-EOT
+    Thresholds keyed by alarm name.
+
+    Some alarms have no shipped default because no correct one exists without
+    knowing the instance size or the workload, and they are not created until a
+    threshold appears here. Read the alarms_not_created output after the first
+    apply to see which ones those are.
+  EOT
+  type        = map(number)
+  default     = {}
+}
+
+variable "disabled_alarms" {
+  description = "Alarm names to leave uncreated. Names are checked against the catalogue at plan time."
+  type        = set(string)
+  default     = []
+}
+
+variable "alarm_evaluation_periods" {
+  description = "Consecutive periods a threshold has to be breached before an alarm fires."
+  type        = number
+  default     = 3
+}
+
+variable "alarm_period_seconds" {
+  description = "Evaluation period for the database alarms."
+  type        = number
+  default     = 300
+}
+
+variable "create_dashboard" {
+  description = "Create the dashboard covering the cluster, its members, database load and backup jobs."
+  type        = bool
+  default     = true
+}
+
+variable "additional_alarm_actions" {
+  description = "Extra targets notified alongside the topic, such as an existing paging integration."
+  type        = list(string)
+  default     = []
+}
+
+# ---------------------------------------------------------------------------
+# Backups
+# ---------------------------------------------------------------------------
+
+variable "enable_backup_plan" {
+  description = <<-EOT
+    Protect the cluster with AWS Backup in addition to its own automated
+    backups.
+
+    On by default, because the two are not the same thing. The cluster's
+    automated backups give point-in-time restore and are deleted with the
+    cluster, so they answer "undo the last few hours" and not "the cluster was
+    deleted" or "we have to produce last March". A vault outlives the cluster,
+    can be locked against deletion, and can be copied elsewhere.
+
+    A vault holding recovery points refuses to be deleted, so a destroy run leaves
+    it behind unless backup_force_destroy says otherwise. That refusal is the
+    vault working.
+  EOT
+  type        = bool
+  default     = true
+}
+
+variable "backup_vault_name" {
+  description = "Vault name. Null derives one from the cluster name."
+  type        = string
+  default     = null
+}
+
+variable "backup_rules" {
+  description = "Rules in the plan, keyed by rule name. Null keeps the module's own pair: a daily continuous-backup rule and a monthly snapshot."
+  type = map(object({
+    schedule                  = string
+    start_window_minutes      = optional(number, 60)
+    completion_window_minutes = optional(number, 480)
+    delete_after_days         = number
+    enable_continuous_backup  = optional(bool, false)
+    copy_delete_after_days    = optional(number)
+    recovery_point_tags       = optional(map(string), {})
+  }))
+  default = null
+}
+
+variable "backup_copy_destination_vault_arn" {
+  description = "Vault in another region or account that every recovery point is copied into. Null makes no copy. The destination vault is not created here."
+  type        = string
+  default     = null
+}
+
+variable "backup_vault_lock" {
+  description = <<-EOT
+    Retention lock on the vault. Null leaves it unlocked.
+
+    Setting changeable_for_days selects compliance mode, which is irreversible
+    once that grace period elapses — no principal in the account can then shorten
+    retention, delete a recovery point early, or delete the vault. Leave it
+    unset for governance mode, which is enforced but removable.
+  EOT
+  type = object({
+    min_retention_days  = number
+    max_retention_days  = number
+    changeable_for_days = optional(number)
+  })
+  default = null
+}
+
+variable "backup_force_destroy" {
+  description = "Let terraform destroy delete the vault along with its recovery points. Off, deliberately."
+  type        = bool
+  default     = false
+}
+
+variable "backup_notification_events" {
+  description = "Job events published to the alert topic."
+  type        = list(string)
+  default     = ["BACKUP_JOB_FAILED", "BACKUP_JOB_EXPIRED", "COPY_JOB_FAILED", "RESTORE_JOB_FAILED"]
+}

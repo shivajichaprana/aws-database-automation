@@ -41,7 +41,7 @@ locals {
   }
 
   mysql_logging_parameters = {
-    "slow_query_log" = { value = "1", apply_method = "pending-reboot" }
+    "slow_query_log"  = { value = "1", apply_method = "pending-reboot" }
     "long_query_time" = { value = "1", apply_method = "pending-reboot" }
     # FILE rather than TABLE: writing the slow log into a table puts the
     # diagnostic load onto the instance being diagnosed.

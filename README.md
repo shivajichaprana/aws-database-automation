@@ -13,7 +13,9 @@ backup and monitoring configuration that makes an incident diagnosable.
 | Credential handling | The master password is generated and owned by RDS in Secrets Manager. This configuration never accepts, prints, or stores one |
 | Connection management | RDS Proxy in front of the cluster, with secret rotation and IAM authentication |
 | Resilience | Failover exercised on a schedule, measured, and alarmed on — rather than assumed to work |
-| Observability | Performance Insights, log exports, alarms and dashboards covering the signals that precede an outage |
+| Observability | Performance Insights, log exports, and an alarm catalogue whose dimensions are derived rather than typed |
+| Backups | An AWS Backup vault that outlives the cluster, optionally locked against deletion and copied to another region |
+| One destination | Alarms, backup job events and drill reports arrive at a single topic, with the key and topic policies that publishing services actually need |
 
 ## Design principles
 
@@ -30,7 +32,12 @@ backup and monitoring configuration that makes an incident diagnosable.
   in the cluster parameter group applies to every client, including the ones
   written before the security review.
 - **Deletion protection on, final snapshot taken.** The defaults assume the
-  cluster holds something worth keeping.
+  cluster holds something worth keeping — which is also why a backup vault is
+  created by default and refuses to be destroyed while it holds anything.
+- **An alarm with no defensible threshold is not shipped.** Too low and it pages
+  until it is ignored; too high and it never fires while looking like coverage.
+  The alarms that need a number from you are listed in an output instead of
+  guessed at.
 - **Placeholders only.** Every account id, VPC id and ARN in this repository is
   an example. Nothing here is applied against a real account.
 
@@ -46,6 +53,8 @@ backup and monitoring configuration that makes an incident diagnosable.
 | `modules/aurora/` | Aurora cluster, parameter groups, encryption key and security group |
 | `modules/proxy/` | RDS Proxy, connection pool, rotating credentials and the connect policy |
 | `modules/failover-testing/` | Scheduled failover drill, its orchestration and its alarms |
+| `modules/monitoring/` | Alarm catalogue, dashboard, and the topic everything reports to |
+| `modules/backup/` | AWS Backup vault, plan, retention lock and job alarms |
 | `lambda/failover-tester/` | Function performing the individual drill steps |
 
 ## Getting started
@@ -159,6 +168,70 @@ Three things are worth knowing before arming it:
 See [`modules/failover-testing`](modules/failover-testing/README.md) for the
 outcome model, the alarm set, and the one alarm that is deliberately absent.
 
+## Alarms and the dashboard
+
+The alarm set is a catalogue rather than a list of resources, and each entry
+names a **scope** instead of its dimensions. An Aurora metric is published
+against `DBInstanceIdentifier` or against `DBClusterIdentifier`, never both, and
+an alarm carrying the wrong one sits in `INSUFFICIENT_DATA` for ever — which on a
+dashboard is indistinguishable from an alarm that has never breached. Deriving
+the dimensions from the scope is what stops the two drifting apart.
+
+Six alarms ship enabled. Five wait for a number, because no correct threshold
+exists for them without knowing the instance class or the workload:
+
+```hcl
+alarm_thresholds = {
+  db-load-high     = 2   # the member's vCPU count
+  connections-high = 800 # the ceiling for the chosen instance class
+}
+
+alert_email_addresses = ["database-oncall@example.invalid"]
+```
+
+Read `alarms_not_created` after the first apply. An entry there is coverage this
+cluster does not have, which is worth knowing deliberately rather than during the
+incident it would have caught. See
+[`modules/monitoring`](modules/monitoring/README.md) for the full catalogue.
+
+Everything the deployment says lands on one topic: the alarms, the backup job
+events, and the drill's report. Both publish as service principals, so the topic
+carries a customer-managed key and a topic policy admitting them — an omission in
+either is accepted silently and delivers nothing.
+
+## Backups that outlive the cluster
+
+The cluster's own retention gives point-in-time restore for the cluster that
+exists, and goes when it goes. A vault answers the other questions: the cluster
+was deleted, the account was compromised, produce last March.
+
+Both are on by default and they are not substitutes. The plan ships two rules —
+a daily continuous-backup rule bounded at the service's 35-day point-in-time
+window, and a monthly snapshot kept for a year.
+
+```hcl
+# A copy in another region, and a retention floor nobody can undercut.
+backup_copy_destination_vault_arn = "arn:aws:backup:us-west-2:123456789012:backup-vault:orders-dr"
+
+backup_vault_lock = {
+  min_retention_days = 30
+  max_retention_days = 400
+  # changeable_for_days = 3   # compliance mode: irreversible after the grace period
+}
+```
+
+Two things to know before applying it:
+
+- **The vault will refuse to be destroyed** once it holds recovery points, and
+  that refusal is the vault working. `backup_force_destroy` opts out of it.
+- **A retention lock has to span every rule.** A window that excludes one is
+  accepted by the service and then rejects every backup job afterwards, which
+  arrives days later and looks like the schedule stopping. This configuration
+  refuses to apply that combination.
+
+See [`modules/backup`](modules/backup/README.md) for the lock modes, the window
+semantics, and why cold storage is not offered.
+
 ## Modules
 
 | Module | Purpose |
@@ -166,6 +239,8 @@ outcome model, the alarm set, and the one alarm that is deliberately absent.
 | [`modules/aurora`](modules/aurora/README.md) | Encrypted, private Aurora cluster with reviewed parameter groups |
 | [`modules/proxy`](modules/proxy/README.md) | Pooled connections, rotating credentials and IAM authentication |
 | [`modules/failover-testing`](modules/failover-testing/README.md) | Scheduled failover drills, measured and alarmed on |
+| [`modules/monitoring`](modules/monitoring/README.md) | Alarms whose dimensions are derived, a dashboard, and one alert destination |
+| [`modules/backup`](modules/backup/README.md) | Recovery points that outlive the cluster, locked and copied |
 
 ## Prerequisites
 

@@ -132,3 +132,83 @@ output "failover_drill_poll_budget_seconds" {
   description = "How long the drill waits before calling a failover broken rather than slow."
   value       = one(module.failover_testing[*].poll_budget_seconds)
 }
+
+output "alert_topic_arn" {
+  description = "Topic carrying alarm notifications, backup job events and drill reports."
+  value       = local.alert_topic_arn
+}
+
+output "dashboard_name" {
+  description = "Dashboard covering the cluster, its members, database load and backup jobs."
+  value       = one(module.monitoring[*].dashboard_name)
+}
+
+output "dashboard_url" {
+  description = "Console link to the dashboard."
+  value       = one(module.monitoring[*].dashboard_url)
+}
+
+output "alarm_catalogue" {
+  description = "Every alarm the monitoring module offers, with its scope, metric, effective threshold and whether it was created."
+  value       = one(module.monitoring[*].alarm_catalogue)
+}
+
+output "alarms_not_created" {
+  description = "Alarms that produced nothing, and why. An entry here is coverage this cluster does not have."
+  value       = one(module.monitoring[*].alarms_not_created)
+}
+
+output "cluster_alarm_names" {
+  description = "Cluster-scoped alarm names, keyed by catalogue entry."
+  value       = one(module.monitoring[*].cluster_alarm_names)
+}
+
+output "instance_alarm_names" {
+  description = "Instance-scoped alarm names, keyed by catalogue entry and member."
+  value       = one(module.monitoring[*].instance_alarm_names)
+}
+
+output "backup_vault_name" {
+  description = "Vault holding the recovery points that outlive the cluster."
+  value       = one(module.backup[*].vault_name)
+}
+
+output "backup_vault_arn" {
+  description = "Vault ARN."
+  value       = one(module.backup[*].vault_arn)
+}
+
+output "backup_vault_kms_key_arn" {
+  description = "Key the recovery points are encrypted with. Deleting it makes every recovery point in the vault unreadable."
+  value       = one(module.backup[*].vault_kms_key_arn)
+}
+
+output "backup_vault_locked" {
+  description = "Whether a retention lock is applied, and in which mode."
+  value       = one(module.backup[*].vault_locked)
+}
+
+output "backup_plan_id" {
+  description = "Backup plan id."
+  value       = one(module.backup[*].plan_id)
+}
+
+output "backup_role_arn" {
+  description = "Role AWS Backup assumes to run the jobs."
+  value       = one(module.backup[*].backup_role_arn)
+}
+
+output "backup_rule_summary" {
+  description = "What each backup rule does: when it runs, how long it keeps, and whether it feeds point-in-time restore."
+  value       = one(module.backup[*].rule_summary)
+}
+
+output "backup_point_in_time_window_days" {
+  description = "How far back a point-in-time restore reaches through the vault, independently of the cluster's own retention."
+  value       = one(module.backup[*].point_in_time_window_days)
+}
+
+output "backup_notifications_configured" {
+  description = "Whether AWS Backup publishes job events anywhere."
+  value       = one(module.backup[*].notifications_configured)
+}

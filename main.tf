@@ -1,5 +1,26 @@
 locals {
   cluster_name = var.cluster_name != null ? var.cluster_name : "${var.name_prefix}-aurora"
+
+  # Derived here rather than read back from the backup module, because the
+  # dashboard graphs the vault's job counts while the vault publishes its job
+  # events to the monitoring module's topic. Reading each output from the other
+  # module would be a cycle; deriving the one name that both need from the same
+  # input is not.
+  backup_vault_name = var.enable_backup_plan ? coalesce(var.backup_vault_name, "${local.cluster_name}-backup") : null
+
+  # CloudWatch alarms and AWS Backup both publish as service principals, and a
+  # topic that does not admit one of them accepts the configuration and delivers
+  # nothing. The list drives the topic policy and the key policy together.
+  notification_publisher_services = compact([
+    "cloudwatch.amazonaws.com",
+    var.enable_backup_plan ? "backup.amazonaws.com" : "",
+  ])
+
+  alert_topic_arn = var.alert_topic_arn != null ? var.alert_topic_arn : one(module.monitoring[*].alert_topic_arn)
+
+  # Subscriptions belong to whichever topic is created, so both address lists are
+  # presented to it rather than to the module each was named after.
+  alert_email_addresses = distinct(concat(var.alert_email_addresses, var.failover_drill_alert_emails))
 }
 
 module "aurora" {
@@ -80,7 +101,69 @@ module "failover_testing" {
   schedule_expression        = var.failover_drill_schedule_expression
   failover_seconds_threshold = var.failover_seconds_threshold
   metric_namespace           = var.failover_drill_metric_namespace
-  alert_email_addresses      = var.failover_drill_alert_emails
+
+  # The drill reports to the same topic as everything else when there is one, so
+  # an operator subscribes once rather than per concern. With monitoring off and
+  # no topic supplied this is null and the drill creates its own, unchanged.
+  sns_topic_arn         = local.alert_topic_arn
+  alert_email_addresses = var.failover_drill_alert_emails
+
+  tags = var.default_tags
+}
+
+# Everything this deployment reports lands in one place: the alarms below, the
+# backup job events, and the drill's own report. The dashboard is the reading
+# surface for the same signals.
+module "monitoring" {
+  count  = var.enable_monitoring ? 1 : 0
+  source = "./modules/monitoring"
+
+  name               = local.cluster_name
+  cluster_identifier = module.aurora.cluster_identifier
+
+  instance_identifiers         = module.aurora.instance_identifiers
+  has_serverless_members       = var.serverless_v2 != null
+  performance_insights_enabled = var.performance_insights_enabled
+
+  alarm_thresholds         = var.alarm_thresholds
+  disabled_alarms          = var.disabled_alarms
+  alarm_period_seconds     = var.alarm_period_seconds
+  alarm_evaluation_periods = var.alarm_evaluation_periods
+  additional_alarm_actions = var.additional_alarm_actions
+
+  create_dashboard  = var.create_dashboard
+  backup_vault_name = local.backup_vault_name
+
+  sns_topic_arn                   = var.alert_topic_arn
+  alert_email_addresses           = local.alert_email_addresses
+  notification_publisher_services = local.notification_publisher_services
+
+  tags = var.default_tags
+}
+
+# The cluster's own automated backups are point-in-time restore for the cluster
+# that exists. The vault is the copy that outlives it, can be locked against
+# deletion, and can be copied into another region or account.
+module "backup" {
+  count  = var.enable_backup_plan ? 1 : 0
+  source = "./modules/backup"
+
+  name        = local.cluster_name
+  vault_name  = local.backup_vault_name
+  cluster_arn = module.aurora.cluster_arn
+
+  backup_rules               = var.backup_rules
+  copy_destination_vault_arn = var.backup_copy_destination_vault_arn
+  vault_lock                 = var.backup_vault_lock
+  force_destroy              = var.backup_force_destroy
+
+  # Reading an encrypted cluster means using the cluster's key, so the backup
+  # role is granted exactly that key and no other.
+  source_kms_key_arns = compact([module.aurora.kms_key_arn])
+
+  notification_topic_arn = local.alert_topic_arn
+  notification_events    = var.backup_notification_events
+  alarm_actions          = compact(concat([local.alert_topic_arn], var.additional_alarm_actions))
 
   tags = var.default_tags
 }
