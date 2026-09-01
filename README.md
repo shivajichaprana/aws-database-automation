@@ -17,6 +17,51 @@ backup and monitoring configuration that makes an incident diagnosable.
 | Backups | An AWS Backup vault that outlives the cluster, optionally locked against deletion and copied to another region |
 | One destination | Alarms, backup job events and drill reports arrive at a single topic, with the key and topic policies that publishing services actually need |
 
+## Architecture at a glance
+
+```mermaid
+flowchart TB
+    subgraph app["Application tier"]
+        client["Client<br/>IAM auth or managed secret"]
+    end
+
+    subgraph data["Data tier — private subnets"]
+        proxy["RDS Proxy<br/>shared pool, TLS both legs"]
+        writer["Writer member"]
+        readers["Reader members"]
+        volume[("Cluster volume<br/>customer-managed key")]
+    end
+
+    subgraph evidence["Control and evidence"]
+        drill["Failover drill<br/>weekly, armed by choice"]
+        catalogue["Alarm catalogue<br/>dimensions derived from scope"]
+        vault["Backup vault<br/>outlives the cluster"]
+    end
+
+    topic["One topic<br/>alarms, backup events, drill reports"]
+
+    client --> proxy
+    proxy --> writer
+    proxy -.-> readers
+    writer --- volume
+    readers --- volume
+    drill -->|"promote — only when armed"| writer
+    writer --> catalogue
+    readers --> catalogue
+    volume --> vault
+    drill --> topic
+    catalogue --> topic
+    vault --> topic
+```
+
+Compute and storage are separate: the cluster volume is replicated across three
+Availability Zones and does not fail over, while the members in front of it do.
+A promotion is a change of role, not a copy of data — which is what makes
+rehearsing one on a schedule reasonable.
+
+[`docs/architecture.md`](docs/architecture.md) walks through each component and
+the decisions behind it.
+
 ## Design principles
 
 - **No password ever enters the configuration.** Aurora can generate its own
@@ -56,6 +101,10 @@ backup and monitoring configuration that makes an incident diagnosable.
 | `modules/monitoring/` | Alarm catalogue, dashboard, and the topic everything reports to |
 | `modules/backup/` | AWS Backup vault, plan, retention lock and job alarms |
 | `lambda/failover-tester/` | Function performing the individual drill steps |
+| `tests/` | Offline suite for the drill function and its state machine |
+| `docs/` | Architecture and the high-availability runbook |
+| `Makefile` | Entry points for deploying, drilling and every validation gate |
+| `.github/workflows/ci.yml` | Terraform validation, lint and the drill tests |
 
 ## Getting started
 
@@ -81,10 +130,13 @@ module "database" {
 ```
 
 ```bash
-terraform init
-terraform plan
-terraform apply
+make init      # initialise the root and every module
+make validate  # format, initialise and validate, exactly as the pipeline does
+make plan
+make deploy
 ```
+
+`make help` lists every target.
 
 ## Connecting
 
@@ -241,6 +293,31 @@ semantics, and why cold storage is not offered.
 | [`modules/failover-testing`](modules/failover-testing/README.md) | Scheduled failover drills, measured and alarmed on |
 | [`modules/monitoring`](modules/monitoring/README.md) | Alarms whose dimensions are derived, a dashboard, and one alert destination |
 | [`modules/backup`](modules/backup/README.md) | Recovery points that outlive the cluster, locked and copied |
+
+## Validation
+
+Every gate runs locally with the same flags the pipeline uses, so a green run
+here is a green run there.
+
+```bash
+make validate  # terraform fmt -check, then init -backend=false and validate per directory
+make lint      # tflint across the root and every module
+make test      # flake8, byte-compile, then the offline drill suite
+make ci        # all three, in pipeline order
+```
+
+The drill suite runs fully offline: the AWS clients are replaced with in-memory
+doubles and the state machine is analysed from its own template. It checks what
+neither Terraform nor Step Functions does — that every path a state reads is
+established on every route reaching it, and that every field the machine selects
+out of a step is a field that step returns on every branch.
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [`docs/architecture.md`](docs/architecture.md) | Component model, per-module walkthrough, design decisions |
+| [`docs/ha-runbook.md`](docs/ha-runbook.md) | Rehearsing failover, responding to a real one, restoring data, routine checks |
 
 ## Prerequisites
 
